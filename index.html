@@ -487,11 +487,25 @@ async function askAgents() {
 }
 /* Avisa o PDV do caixa na hora, sem esperar a consulta periódica: ele busca o estado e imprime. */
 async function pingPdv() {
-  if (!presenceCh || !presenceReady) return;
   try {
-    const status = await presenceCh.send({ type: 'broadcast', event: 'table-order-committed', payload: {} });
-    if (status !== 'ok') console.warn('Aviso imediato ao caixa não confirmado:', status);
+    if (presenceCh && presenceReady) {
+      let timeout;
+      const status = await Promise.race([
+        presenceCh.send({ type: 'broadcast', event: 'table-order-committed', payload: {} }),
+        new Promise(resolve => { timeout = setTimeout(() => resolve('timeout'), 500); })
+      ]).finally(() => clearTimeout(timeout));
+      if (status === 'ok') return;
+      console.warn('Aviso imediato pelo canal não confirmado:', status);
+    }
   } catch (e) { console.warn('Não foi possível avisar o caixa imediatamente:', e); }
+  try {
+    const response = await fetch(SB_URL + '/realtime/v1/api/broadcast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY },
+      body: JSON.stringify({ messages: [{ topic: 'print-agent-presence', event: 'table-order-committed', payload: {} }] })
+    });
+    if (!response.ok) throw new Error('Realtime: ' + response.status);
+  } catch (e) { console.warn('Não foi possível avisar o caixa; a sincronização periódica continuará ativa:', e); }
 }
 const warmBridge = () => { if (user) bridge('table_preview_status', { targetId: 'warmup', jobId: 'warmup' }).catch(() => {}); };
 async function bridge(action, extra) {
@@ -1152,14 +1166,11 @@ async function sendOrder() {
     if (pendingOrder && pendingOrder.invalid) throw new UserErr('Envio pendente inválido. Confira no caixa antes de continuar.');
     if (pendingOrder && String(pendingOrder.params.p_employee_id) !== String(user.id)) throw new UserErr('Entre com o funcionário que iniciou o envio pendente.');
     if (!pendingOrder) {
-      const { data: row, error } = await sb.from('app_state').select('data,updated_at').eq('id', 'gp_state').single();
-      if (error) throw error;
-      if (!row || !row.data || row.data._tableOrderVersion !== 1 || !Number.isSafeInteger(row.data._revision)) {
+      if (!S || S._tableOrderVersion !== 1 || !Number.isSafeInteger(S._revision)) {
         throw new UserErr('O banco não confirmou a versão transacional de comandas. Confira a instalação no caixa.');
       }
-      const fresh = readable(row.data);
-      if (mesaOrdersIn(fresh, n).some(x => x.closeRequestedAt)) throw new UserErr('A conta foi pedida. Reabra a mesa antes de adicionar itens.');
-      if (!cartMenuSig || cartMenuSig !== menuSignature(fresh.menu)) {
+      if (mesaOrdersIn(S, n).some(x => x.closeRequestedAt)) throw new UserErr('A conta foi pedida. Reabra a mesa antes de adicionar itens.');
+      if (!cartMenuSig || cartMenuSig !== menuSignature(S.menu)) {
         throw new UserErr('O cardápio mudou. Remova os itens do carrinho e escolha novamente.');
       }
       if (!window.crypto || !window.crypto.getRandomValues) throw new UserErr('Abra o aplicativo em HTTPS para enviar pedidos com segurança.');
@@ -1168,13 +1179,28 @@ async function sendOrder() {
       const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
       const requestId = window.crypto.randomUUID ? window.crypto.randomUUID() : `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
       const params = {
-        p_request_id: requestId, p_revision: fresh._revision,
+        p_request_id: requestId, p_revision: S._revision,
         p_employee_id: String(user.id), p_table: n, p_items: clone(cart), p_service: svcOn
       };
-      pendingOrder = { params };
+      pendingOrder = { params, menuSig: cartMenuSig };
       localStorage.setItem(PENDING_KEY, JSON.stringify(pendingOrder));
     }
-    const { data: order, error } = await sb.rpc('submit_table_order', { ...pendingOrder.params, p_pin: String(user.pin || '') });
+    let { data: order, error } = await sb.rpc('submit_table_order', { ...pendingOrder.params, p_pin: String(user.pin || '') });
+    if (error && error.code === '40001' && pendingOrder.menuSig) {
+      await loadState();
+      if (S._tableOrderVersion !== 1 || !Number.isSafeInteger(S._revision)) throw new UserErr('O banco não confirmou a versão transacional de comandas. Confira a instalação no caixa.');
+      if (mesaOrdersIn(S, pendingOrder.params.p_table).some(x => x.closeRequestedAt)) {
+        localStorage.removeItem(PENDING_KEY); pendingOrder = null;
+        throw new UserErr('A conta foi pedida. Reabra a mesa antes de adicionar itens.');
+      }
+      if (pendingOrder.menuSig !== menuSignature(S.menu)) {
+        localStorage.removeItem(PENDING_KEY); pendingOrder = null;
+        throw new UserErr('O cardápio mudou. Remova os itens do carrinho e escolha novamente.');
+      }
+      pendingOrder.params.p_revision = S._revision;
+      localStorage.setItem(PENDING_KEY, JSON.stringify(pendingOrder));
+      ({ data: order, error } = await sb.rpc('submit_table_order', { ...pendingOrder.params, p_pin: String(user.pin || '') }));
+    }
     if (error) {
       if (['40001', '22023', '22P02', 'PGRST202'].includes(error.code)) {
         localStorage.removeItem(PENDING_KEY);
@@ -1185,9 +1211,9 @@ async function sendOrder() {
       throw new Error('Envio sem confirmação. Confira no caixa e repita o envio para confirmar: ' + error.message);
     }
     if (!order || !order.id) throw new Error('Envio sem confirmação. Confira no caixa e repita o envio para confirmar.');
+    pingPdv();
     localStorage.removeItem(PENDING_KEY);
     pendingOrder = null;
-    pingPdv();
     try { await loadState(); } catch (e) { console.error('Pedido confirmado, mas não foi possível atualizar a mesa:', e); toast('Pedido confirmado. Atualize a mesa para conferir.', 'warn'); }
     return order;
   });
