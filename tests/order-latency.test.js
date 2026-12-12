@@ -6,6 +6,28 @@ const vm = require('node:vm');
 const html = fs.readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
 const code = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 
+test('configuração do projeto define cliente e isola dados locais por banco', () => {
+  const createClient = (url, key) => ({ url, key });
+  const ctx = { window: { SUPABASE_CONFIG: { url: 'https://project.supabase.co', key: 'public-key' }, supabase: { createClient } } };
+  vm.createContext(ctx);
+  vm.runInContext(code('/* ===================== CONFIGURAÇÃO', 'let pendingOrder = null;') +
+    '\nresult = { sb, BRIDGE, SESSION_KEY, CART_KEY, PENDING_KEY };', ctx);
+  assert.equal(ctx.result.sb.url, 'https://project.supabase.co');
+  assert.equal(ctx.result.sb.key, 'public-key');
+  assert.equal(ctx.result.BRIDGE, 'https://project.supabase.co/functions/v1/order-bridge');
+  for (const key of [ctx.result.SESSION_KEY, ctx.result.CART_KEY, ctx.result.PENDING_KEY]) {
+    assert.ok(key.includes('https://project.supabase.co'));
+  }
+});
+
+test('configuração ausente informa o erro sem iniciar a conexão', async () => {
+  const view = {};
+  const ctx = { SB_URL: undefined, SB_KEY: undefined, $: () => view };
+  vm.createContext(ctx);
+  await vm.runInContext(code('(async function boot()', '</script>'), ctx);
+  assert.match(view.innerHTML, /Configure a conexão com o Supabase/);
+});
+
 function orderContext(responses, refreshed = { _tableOrderVersion: 1, _revision: 2, menu: 'menu', orders: [] }) {
   const calls = [], events = [], storage = new Map();
   const ctx = {

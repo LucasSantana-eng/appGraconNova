@@ -15,6 +15,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4"></script>
+<script src="supabase-config.js"></script>
 <style>
 :root{
   --bg:#181410; --s1:#231d17; --s2:#2d261f; --line:#3b3228; --tx:#f4ece1; --mu:#a99b89;
@@ -210,8 +211,8 @@ main{padding:14px 14px calc(110px + var(--bot))}
 
 <script>
 /* ===================== CONFIGURAÇÃO ===================== */
-const SB_URL = 'https://yptzvzsygubopgpoewng.supabase.co';
-const SB_KEY = 'sb_publishable_9p-2raPKvQFSYsYEk1LtzA_xsJ9nYMe';
+const SB_URL = window.SUPABASE_CONFIG?.url;
+const SB_KEY = window.SUPABASE_CONFIG?.key;
 const BRIDGE = SB_URL + '/functions/v1/order-bridge';
 const TABLE_COUNT = 50;                 // igual ao PDV
 const OPEN_TTL = 4 * 3600 * 1000;       // mesa aberta sem pedidos é liberada sozinha após 4h
@@ -266,15 +267,15 @@ const PAYS = ['Dinheiro', 'PIX', 'Cartão de Crédito', 'Cartão de Débito'];
 
 
 /* ===================== ESTADO ===================== */
-const sb = window.supabase ? window.supabase.createClient(SB_URL, SB_KEY) : null;
+const sb = window.supabase && SB_URL && SB_KEY ? window.supabase.createClient(SB_URL, SB_KEY) : null;
 let S = null, rev = null, user = null, users = [];
 let view = { name: 'mesas' }, filter = 'todas';
 let cart = [], cartMesa = null, svcOn = true;
 let cartMenuSig = '';
 let busy = false, mutating = false, online = true;
-const SESSION_KEY = 'gg_session_yptzvzsygubopgpoewng';
-const CART_KEY = 'gg_cart_yptzvzsygubopgpoewng';
-const PENDING_KEY = 'gg_pending_table_order_yptzvzsygubopgpoewng';
+const SESSION_KEY = 'gg_session_' + SB_URL;
+const CART_KEY = 'gg_cart_' + SB_URL;
+const PENDING_KEY = 'gg_pending_table_order_' + SB_URL;
 let pendingOrder = null;
 try {
   const saved = localStorage.getItem(PENDING_KEY);
@@ -1302,6 +1303,7 @@ if (window.isSecureContext && 'serviceWorker' in navigator) {
 
 /* ===================== INÍCIO ===================== */
 (async function boot() {
+  if (!SB_URL || !SB_KEY) { $('view').innerHTML = '<div class="center"><div><b>Não foi possível carregar o app</b><br>Configure a conexão com o Supabase em supabase-config.js.</div></div>'; return; }
   if (!sb) { $('view').innerHTML = '<div class="center"><div><b>Não foi possível carregar o app</b><br>A biblioteca do Supabase não abriu. Confira a internet e recarregue a página.</div></div>'; return; }
   try {
     const { data, error } = await sb.from('usuarios').select('*').eq('active', true);
